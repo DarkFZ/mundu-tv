@@ -2,7 +2,7 @@
   Mundu TV — estilo "true-black flat" (taste-skill, seed 1299611519)
   Elevação só por luminosidade: chão #000, cartão #111, painel #2a2a2a. Sem sombras nem bordas em cartões.
   Uma só cor de dado: o azul do mar entre as ilhas, só no que está a tocar e na marca.
-  A ação principal é uma pílula branca invertida; o vermelho é só para gravar e para erros.
+  A ação principal é uma pílula branca invertida; o vermelho é só para direto e para erros.
 */
 :root {
   --ground: #000000;
@@ -370,6 +370,7 @@ h1 { font-size: var(--fs-title); line-height: 28px; font-weight: 600; letter-spa
 }
 .icon-btn:hover { color: var(--text); background: var(--surface); }
 .icon-btn.is-on { color: var(--text); }
+.icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .row-fav { margin-right: 4px; }
 
 .more {
@@ -700,4 +701,104 @@ h1 { font-size: var(--fs-title); line-height: 28px; font-weight: 600; letter-spa
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   .rec-dot { animation: none; }
+}
+
+/* Programação (EPG) */
+.guide { margin-top: 12px; padding: 14px 4px 2px; border-top: 1px solid var(--rule); }
+.guide-title { margin-top: 6px; font-size: var(--fs-section); line-height: 22px; font-weight: 600; }
+.guide-bar { height: 3px; margin-top: 8px; border-radius: 2px; background: var(--raised); overflow: hidden; }
+.guide-bar span { display: block; height: 100%; background: var(--accent); }
+.guide-time { margin-top: 6px; font-size: var(--fs-small); color: var(--faint); }
+.guide-desc { margin-top: 6px; color: var(--muted); font-size: var(--fs-meta); line-height: 18px; max-width: 64ch; }
+.guide-next { margin-top: 12px; color: var(--muted); font-size: var(--fs-meta); }
+.guide-next .num { color: var(--faint); margin-right: 6px; }
+.guide-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-top: 10px; padding: 6px 0; border: 0; background: none;
+  color: var(--text); font-size: var(--fs-meta); font-weight: 500;
+}
+.guide-toggle svg { color: var(--faint); }
+
+/* Programação completa numa janela (popup) */
+.guide-dialog {
+  width: min(520px, calc(100vw - 32px));
+  max-height: min(640px, calc(100dvh - 48px));
+  padding: 0; border: 0; border-radius: var(--radius-card);
+  background: var(--surface); color: var(--text);
+}
+.guide-dialog[open] { display: flex; animation: guide-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.guide-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
+@keyframes guide-in { from { opacity: 0; transform: translateY(12px); } }
+.guide-dialog-body { display: flex; flex-direction: column; width: 100%; min-height: 0; padding: 16px 20px 12px; }
+.guide-dialog-head { display: flex; align-items: center; gap: 12px; padding-bottom: 8px; }
+.guide-dialog-head h2 { flex: 1; min-width: 0; font-size: var(--fs-section); line-height: 22px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-list { flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px; overscroll-behavior: contain; }
+@media (max-width: 640px) {
+  /* No telemóvel a janela sobe do fundo do ecrã */
+  .guide-dialog { width: 100%; max-width: 100%; max-height: 85dvh; margin: auto 0 0; border-radius: var(--radius-card) var(--radius-card) 0 0; }
+  .guide-dialog-body { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+}
+@media (prefers-reduced-motion: reduce) { .guide-dialog[open] { animation: none; } }
+.guide-list h3 { position: sticky; top: 0; padding: 8px 0 6px; background: var(--surface); font-size: var(--fs-small); font-weight: 600; color: var(--faint); text-transform: capitalize; }
+.guide-list ol { list-style: none; margin: 0; padding: 0; }
+.guide-list li { display: grid; grid-template-columns: 48px 1fr; gap: 8px; padding: 6px 0; font-size: var(--fs-meta); border-bottom: 1px solid var(--rule); }
+.guide-list li .num { color: var(--faint); }
+.guide-list li small { display: block; color: var(--faint); font-size: var(--fs-small); }
+.guide-list li.is-now { color: var(--accent); }
+.guide-list li.is-now .num { color: var(--accent); }
+
+/* Rodapé legal: o que a app é, aviso legal e pedidos de remoção */
+.legal-foot {
+  margin-top: 40px;
+  padding-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--faint);
+}
+.legal-foot span { flex: 1 1 100%; }
+.legal-foot a { color: var(--muted); }
+.legal-foot a:hover { color: var(--text); }
+.screen-overlay a.btn { text-decoration: none; margin-top: 4px; }
+
+/* Internet lenta: aviso de carregamento e escolha de qualidade */
+.buffer-badge {
+  position: absolute; top: 12px; left: 12px;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px;
+  background: rgb(0 0 0 / 0.7); color: var(--text); font-size: var(--fs-small);
+  pointer-events: none;
+}
+.quality { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); }
+.quality select {
+  height: 28px; padding: 0 8px; border: 1px solid var(--control); border-radius: 999px;
+  background: var(--surface); color: var(--text); font: inherit; font-size: var(--fs-small);
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Recomendados: uma faixa de canais por secção */
+.rec-sections { display: flex; flex-direction: column; gap: 28px; margin-top: 8px; }
+.rec-section h2 { font-size: var(--fs-section); line-height: 24px; font-weight: 600; margin-bottom: 10px; }
+.rec-rail {
+  list-style: none; margin: 0; padding: 0 0 6px;
+  display: grid; grid-auto-flow: column; grid-auto-columns: 132px; gap: 10px;
+  overflow-x: auto; scroll-snap-type: x proximity; overscroll-behavior-x: contain;
+}
+.rec-rail > li { scroll-snap-align: start; }
+.rec-tile {
+  width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  padding: 12px; border: 0; border-radius: var(--radius-screen);
+  background: var(--surface); color: var(--text); text-align: left; cursor: pointer;
+}
+.rec-tile:hover { box-shadow: inset 0 0 0 1px var(--raised); }
+.rec-tile.is-playing { box-shadow: inset 0 0 0 1px var(--accent); }
+.rec-tile .logo { margin-bottom: 6px; }
+.rec-name { width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-meta { width: 100%; color: var(--faint); font-size: var(--fs-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-tile-skeleton { height: 128px; border-radius: var(--radius-screen); }
+.rec-section .sk-name { margin-bottom: 12px; }
+@media (max-width: 420px) {
+  .topbar-switch button { padding: 0 10px; }
 }

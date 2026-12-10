@@ -1,6 +1,7 @@
 // Service worker do Mundu TV: guarda a "casca" da app para abrir depressa e sem rede.
-// Não toca nos streams, na API do iptv-org nem nos logótipos (pedidos de outros domínios).
-const CACHE = 'mundu-v2'
+// Não toca nos streams, na API do iptv-org nem nos logótipos (pedidos de outros domínios):
+// um direto em cache ficava congelado.
+const CACHE = 'mundu-v5'
 const SHELL = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png']
 
 self.addEventListener('install', (event) => {
@@ -23,6 +24,7 @@ self.addEventListener('fetch', (event) => {
 
   // Páginas: rede primeiro, a cópia guardada se não houver ligação
   if (req.mode === 'navigate') {
+    if (url.pathname !== '/') return // outras páginas (ex.: /legal.html) não substituem a app
     event.respondWith(
       fetch(req)
         .then((res) => {

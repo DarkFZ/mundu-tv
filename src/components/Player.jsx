@@ -1,50 +1,106 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Hls from 'hls.js'
-import { Circle, ExternalLink, Loader2, RotateCcw, Square, Star, X } from 'lucide-react'
-import { playableStreams } from '../api.js'
+import { Airplay, Cast, ExternalLink, Gauge, Loader2, Lock, RotateCcw, Star, X } from 'lucide-react'
+import { playableStreams, streamUrl } from '../api.js'
 import { categoryName, labelName } from '../labels.js'
 import { Logo } from './ChannelRow.jsx'
 import { youtubeLiveUrl } from '../extra.js'
 import NowNext from './NowNext.jsx'
 
-const MAX_BYTES = 2 * 1024 ** 3 // pára sozinho aos 2 GB para não esgotar a memória
-
-function formatTime(sec) {
-  const h = Math.floor(sec / 3600)
-  const m = Math.floor((sec % 3600) / 60)
-  const s = Math.floor(sec % 60)
-  const mm = String(m).padStart(2, '0')
-  const ss = String(s).padStart(2, '0')
-  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+// Opções do hls.js. Com internet lenta: começa numa qualidade baixa, guarda mais
+// vídeo em memória (aguenta quebras de rede) e espera mais por cada segmento.
+function hlsConfig(slow) {
+  const wait = slow
+    ? { maxTimeToFirstByteMs: 20_000, maxLoadTimeMs: 60_000 }
+    : { maxTimeToFirstByteMs: 10_000, maxLoadTimeMs: 20_000 }
+  const retry = { maxNumRetry: slow ? 4 : 2, retryDelayMs: 1000, maxRetryDelayMs: 8000 }
+  return {
+    enableWorker: true,
+    lowLatencyMode: false,
+    startLevel: -1, // a primeira qualidade vem da estimativa abaixo
+    abrEwmaDefaultEstimate: initialBandwidthEstimate(),
+    testBandwidth: true,
+    capLevelToPlayerSize: true, // não descarrega 1080p para um ecrã pequeno
+    capLevelOnFPSDrop: true,
+    // Sobe de qualidade com cautela e desce depressa
+    abrBandWidthFactor: slow ? 0.7 : 0.9,
+    abrBandWidthUpFactor: slow ? 0.5 : 0.7,
+    maxBufferLength: slow ? 60 : 30,
+    maxMaxBufferLength: slow ? 120 : 60,
+    backBufferLength: 30,
+    liveSyncDurationCount: slow ? 4 : 3,
+    startFragPrefetch: true,
+    manifestLoadPolicy: { default: { ...wait, timeoutRetry: retry, errorRetry: retry } },
+    playlistLoadPolicy: { default: { ...wait, timeoutRetry: retry, errorRetry: retry } },
+    fragLoadPolicy: { default: { ...wait, timeoutRetry: retry, errorRetry: retry } },
+  }
 }
 
-function formatSize(bytes) {
-  return bytes >= 1024 ** 3
-    ? `${(bytes / 1024 ** 3).toFixed(2)} GB`
-    : `${Math.max(0.1, bytes / 1024 ** 2).toFixed(1)} MB`
-}
-
-function fileName(channel, ext) {
-  const d = new Date()
-  const p = (n) => String(n).padStart(2, '0')
-  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}h${p(d.getMinutes())}`
-  const safe = channel.name.replace(/[^\w\-]+/g, '_')
-  return `${safe}_${stamp}.${ext}`
-}
-
-function download(blob, name) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+// Limita a qualidade automática à altura máxima (0 = sem limite)
+function applyCap(hls, maxHeight) {
+  if (!hls?.levels?.length) return
+  if (!maxHeight) {
+    hls.autoLevelCapping = -1
+    return
+  }
+  let cap = 0
+  hls.levels.forEach((l, i) => {
+    if (l.height && l.height <= maxHeight) cap = i
+  })
+  hls.autoLevelCapping = cap
 }
 
 export default function Player(props) {
+  if (props.channel.subscription) return <SubscriptionStage {...props} />
   return props.channel.youtube ? <YouTubeStage {...props} /> : <HlsStage {...props} />
+}
+
+// Canais pagos: sem sinal na app, só o atalho para o serviço oficial
+function SubscriptionStage({ channel, countryLabel, onClose, isFav, onToggleFav }) {
+  const sub = channel.subscription
+  const meta = [channel.categories[0] && categoryName(channel.categories[0]), countryLabel]
+    .filter(Boolean)
+    .join(' · ')
+
+  return (
+    <section className="stage-card" aria-label={channel.name}>
+      <div className="screen">
+        <div className="screen-overlay">
+          <Lock size={22} strokeWidth={1.75} />
+          <strong>{channel.name} precisa de assinatura</strong>
+          <span>{sub.note}</span>
+          <a className="btn btn-primary" href={sub.url} target="_blank" rel="noreferrer">
+            <ExternalLink size={16} strokeWidth={1.75} /> Abrir {sub.provider}
+          </a>
+        </div>
+      </div>
+
+      <div className="stage-head">
+        <Logo channel={channel} size={48} />
+        <div className="stage-title">
+          <h2>{channel.name}</h2>
+          <p className="stage-meta">{meta}</p>
+        </div>
+        <div className="stage-actions">
+          <button
+            className={`icon-btn ${isFav ? 'is-on' : ''}`}
+            onClick={onToggleFav}
+            aria-label={isFav ? 'Tirar dos favoritos' : 'Guardar nos favoritos'}
+            aria-pressed={isFav}
+          >
+            <Star size={18} strokeWidth={1.75} fill={isFav ? 'currentColor' : 'none'} />
+          </button>
+          <button className="icon-btn" onClick={onClose} aria-label="Fechar o player">
+            <X size={18} strokeWidth={1.75} />
+          </button>
+        </div>
+      </div>
+
+      <div className="stage-foot">
+        <span>O Mundu TV não transmite canais pagos. Este atalho leva ao serviço oficial.</span>
+      </div>
+    </section>
+  )
 }
 
 // Canais com direto oficial no YouTube: o vídeo vem do leitor do YouTube
@@ -77,9 +133,6 @@ function YouTubeStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPl
           <p className="stage-meta">{meta}</p>
         </div>
         <div className="stage-actions">
-          <button className="btn btn-primary" disabled title="O YouTube não deixa gravar este canal">
-            <Circle size={12} strokeWidth={0} fill="var(--rec)" /> Gravar
-          </button>
           <button
             className={`icon-btn ${isFav ? 'is-on' : ''}`}
             onClick={onToggleFav}
@@ -108,8 +161,9 @@ function YouTubeStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPl
       <NowNext channelId={channel.id} />
 
       <div className="stage-foot">
-        <span>{channel.source}. Este canal não pode ser gravado.</span>
+        <span>{channel.source}.</span>
       </div>
+      <Guide channelId={channel.id} channelName={channel.name} />
     </section>
   )
 }
@@ -119,60 +173,104 @@ function HlsStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPlayin
   const hlsRef = useRef(null)
   const onPlayingRef = useRef(onPlaying)
   onPlayingRef.current = onPlaying
-  const recRef = useRef(null) // gravação em curso: { chunks, bytes, start, ext, initPromise }
-  const streams = playableStreams(channel)
+  const net = useNetwork()
+  const netRef = useRef(net)
+  netRef.current = net
+  // Ordem fixa enquanto o canal está aberto (com internet lenta, os mais leves primeiro)
+  const [streams] = useState(() => playableStreams(channel))
   const [index, setIndex] = useState(0)
+  const [levels, setLevels] = useState([]) // alturas disponíveis no stream atual
+  const [level, setLevel] = useState(-1) // escolha manual (-1 = automática)
+  const [playingHeight, setPlayingHeight] = useState(0)
+  const [buffering, setBuffering] = useState(false)
   const [status, setStatus] = useState('loading') // loading | playing | failed
-  const [rec, setRec] = useState(null) // { seconds, bytes } para a interface
-  const [recError, setRecError] = useState(null)
+  // Formato do stream atual: HLS (.m3u8) ou MPEG-TS contínuo (ex.: /play/a02z)
+  const [format, setFormat] = useState('hls')
+  const [reconnect, setReconnect] = useState(0) // nova ligação ao mesmo stream
+  const [castError, setCastError] = useState(null) // mensagem de erro no rodapé
+  const cast = useCast(videoRef)
+  // Chromecast: o vídeo toca na TV e o telemóvel fica parado.
+  // AirPlay: o próprio <video> é enviado para a Apple TV, por isso não se pára.
+  const onTv = Boolean(cast.kind === 'cast' && cast.connectedTo)
 
-  const canRecord = Hls.isSupported() // no iOS o HLS é nativo e não deixa ler os segmentos
+  // O recetor da TV só toca HLS; MPEG-TS contínuo fica no telemóvel
+  const canCast = cast.available && format === 'hls' && status === 'playing'
 
-  // Termina a gravação e descarrega o ficheiro
-  const stopRecording = useCallback(async () => {
-    const r = recRef.current
-    if (!r) return
-    recRef.current = null
-    setRec(null)
-    if (hlsRef.current) hlsRef.current.loadLevel = -1 // volta à qualidade automática
-
-    if (r.encrypted) {
-      setRecError('Este stream é encriptado e não pode ser gravado.')
-      return
+  const castedRef = useRef(null) // URL que está na TV, para não o enviar duas vezes
+  const projectToTv = async () => {
+    if (cast.busy) return // evita dois toques seguidos a abrir dois seletores
+    setCastError(null)
+    const stream = streams[index]
+    castedRef.current = streamUrl(stream)
+    if (cast.kind === 'cast') cast.setBusy(true)
+    try {
+      await castChannel({
+        kind: cast.kind,
+        video: videoRef.current,
+        url: streamUrl(stream),
+        title: channel.name,
+        logo: channel.logo,
+      })
+    } catch (e) {
+      castedRef.current = null
+      if (e === 'cancel' || e?.code === 'cancel') return // fechou o seletor de TVs
+      setCastError('Não foi possível projetar este canal na TV.')
+    } finally {
+      if (cast.kind === 'cast') cast.setBusy(false)
     }
-    if (!r.chunks.length) {
-      setRecError('Não chegou nenhum segmento de vídeo. Grava durante mais tempo.')
-      return
-    }
-    const init = r.initPromise ? await r.initPromise : null
-    const parts = init ? [init, ...r.chunks] : r.chunks
-    const type = r.ext === 'mp4' ? 'video/mp4' : 'video/mp2t'
-    download(new Blob(parts, { type }), fileName(channel, r.ext))
-  }, [channel])
-
-  const startRecording = () => {
-    setRecError(null)
-    recRef.current = { chunks: [], bytes: 0, start: Date.now(), ext: 'ts', initPromise: null }
-    const hls = hlsRef.current
-    // Fixa a qualidade atual: mudar a meio deixaria o ficheiro com saltos
-    if (hls && hls.currentLevel >= 0) hls.loadLevel = hls.currentLevel
-    setRec({ seconds: 0, bytes: 0 })
   }
 
-  // Atualiza o contador da gravação a cada segundo
+  const stopTv = () => {
+    if (cast.busy) return
+    cast.setBusy(true)
+    stopCasting()
+    setTimeout(() => cast.setBusy(false), 8000) // se a TV não responder, o botão não fica preso
+  }
+
+  // O botão alterna: liga se não há TV, desliga se há. No AirPlay abre sempre o
+  // seletor do Safari, que é onde se escolhe a Apple TV ou se volta ao iPhone.
+  const toggleTv = () => (onTv ? stopTv() : projectToTv())
+
+  // Enquanto o canal está na TV, o telemóvel pára o vídeo e deixa de o
+  // descarregar. Ao voltar, retoma no ponto do direto (e não onde parou, que
+  // num direto já não existe e fazia o player falhar ou saltar de stream).
+  const wasOnTvRef = useRef(false)
   useEffect(() => {
-    if (!rec) return
-    const t = setInterval(() => {
-      const r = recRef.current
-      if (!r) return
-      if (r.bytes >= MAX_BYTES) {
-        stopRecording()
-        return
-      }
-      setRec({ seconds: (Date.now() - r.start) / 1000, bytes: r.bytes })
-    }, 1000)
-    return () => clearInterval(t)
-  }, [rec !== null, stopRecording]) // eslint-disable-line react-hooks/exhaustive-deps
+    const video = videoRef.current
+    const hls = hlsRef.current
+    if (!video) return
+    if (onTv) {
+      wasOnTvRef.current = true
+      hls?.stopLoad()
+      video.pause()
+      const keepPaused = () => video.pause()
+      video.addEventListener('playing', keepPaused)
+      return () => video.removeEventListener('playing', keepPaused)
+    }
+    if (!wasOnTvRef.current) return
+    wasOnTvRef.current = false
+    if (hls) {
+      hls.startLoad(-1)
+      const live = hls.levels?.[Math.max(hls.currentLevel, 0)]?.details?.live
+      const edge = hls.liveSyncPosition
+      if (live && Number.isFinite(edge)) video.currentTime = edge
+      video.play().catch(() => {})
+    } else {
+      setReconnect((n) => n + 1) // Safari / MPEG-TS: liga outra vez ao stream
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onTv])
+
+  // Mudar de canal com a TV ligada: o novo canal vai logo para a TV
+  useEffect(() => {
+    if (!onTv) {
+      castedRef.current = null
+      return
+    }
+    const stream = streams[index]
+    if (format === 'hls' && stream && castedRef.current !== streamUrl(stream)) projectToTv()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channel.id, index, format, onTv])
 
   useEffect(() => {
     const video = videoRef.current
@@ -185,56 +283,93 @@ function HlsStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPlayin
     setStatus('loading')
 
     let hls
+    let ts
     let timeout
-    const next = () => setIndex((i) => i + 1) // tenta o stream seguinte
+    let started = false
+    let disposed = false
+    // tenta o stream seguinte
+    const next = () => {
+      setFormat('hls')
+      setIndex((i) => i + 1)
+    }
     const onPlaying = () => {
       clearTimeout(timeout)
+      started = true
       setStatus('playing')
     }
     const onFirstPlay = () => onPlayingRef.current?.(channel.id)
 
-    // Se em 15s não arrancar, passa ao próximo stream
-    timeout = setTimeout(next, 15000)
+    // Se não arrancar a tempo, passa ao próximo stream. Com internet lenta espera
+    // mais, e cada segmento que chega conta como sinal de vida.
+    const patience = isSlowConnection() ? 30_000 : 15_000
+    const armTimeout = () => {
+      clearTimeout(timeout)
+      timeout = setTimeout(next, patience)
+    }
+    armTimeout()
+    setLevels([])
+    setPlayingHeight(0)
     video.addEventListener('playing', onPlaying)
     video.addEventListener('playing', onFirstPlay, { once: true })
 
-    if (Hls.isSupported()) {
-      hls = new Hls({ enableWorker: true, lowLatencyMode: false })
-      hlsRef.current = hls
-      hls.loadSource(stream.url)
-      hls.attachMedia(video)
-      hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}))
-      hls.on(Hls.Events.ERROR, (_, data) => {
-        if (data.fatal) {
+    if (format === 'ts') {
+      // MPEG-TS contínuo (comum em servidores Astra): toca com mpegts.js
+      import('mpegts.js').then(({ default: mpegts }) => {
+        if (disposed) return
+        if (!mpegts.getFeatureList().mseLivePlayback) {
           clearTimeout(timeout)
           next()
-        }
-      })
-
-      // Gravação: copia cada segmento de vídeo tal como chega (sem recomprimir)
-      hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
-        const r = recRef.current
-        if (!r || data.frag.type !== 'main' || data.part || !data.payload) return
-        const method = data.frag.decryptdata?.method
-        if (method && method !== 'NONE') {
-          r.encrypted = true
           return
         }
-        // Streams fMP4 precisam do segmento de inicialização no início do ficheiro
-        const initUrl = data.frag.initSegment?.url
-        if (initUrl && !r.initPromise) {
-          r.ext = 'mp4'
-          r.initPromise = fetch(initUrl)
-            .then((res) => (res.ok ? res.arrayBuffer() : null))
-            .catch(() => null)
-        }
-        const copy = data.payload.slice(0) // cópia: o hls.js transfere o original
-        r.chunks.push(copy)
-        r.bytes += copy.byteLength
+        ts = mpegts.createPlayer(
+          { type: 'mpegts', isLive: true, url: new URL(streamUrl(stream), location.href).href },
+          {
+            enableWorker: true,
+            lazyLoad: false,
+            // Com internet lenta, não salta para a frente para apanhar o direto
+            // (isso esvazia o buffer e provoca mais paragens)
+            liveBufferLatencyChasing: !isSlowConnection(),
+            enableStashBuffer: true,
+            stashInitialSize: isSlowConnection() ? 512 * 1024 : 128 * 1024,
+          }
+        )
+        ts.attachMediaElement(video)
+        ts.load()
+        Promise.resolve(ts.play()).catch(() => {})
+        ts.on(mpegts.Events.ERROR, () => {
+          clearTimeout(timeout)
+          // Se já estava a tocar, a ligação caiu: liga outra vez ao mesmo stream.
+          // Senão, passa ao seguinte.
+          if (started) setReconnect((n) => n + 1)
+          else next()
+        })
       })
+    } else if (Hls.isSupported()) {
+      hls = new Hls(hlsConfig(isSlowConnection()))
+      hlsRef.current = hls
+      hls.loadSource(streamUrl(stream))
+      hls.attachMedia(video)
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        applyCap(hls, netRef.current.maxHeight)
+        setLevels(hls.levels.map((l) => l.height || 0))
+        setLevel(-1)
+        video.play().catch(() => {})
+      })
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_, d) => setPlayingHeight(hls.levels[d.level]?.height || 0))
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        if (!started) armTimeout()
+      })
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (!data.fatal || wasOnTvRef.current) return // com a TV ligada, o telemóvel está parado
+        clearTimeout(timeout)
+        // A resposta não era uma playlist: pode ser MPEG-TS contínuo
+        if (data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR) setFormat('ts')
+        else next()
+      })
+
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
       // Safari / iOS têm HLS nativo
-      video.src = stream.url
+      video.src = streamUrl(stream)
       video.play().catch(() => {})
       video.onerror = () => {
         clearTimeout(timeout)
@@ -242,32 +377,89 @@ function HlsStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPlayin
       }
     }
 
+    // Indicador de "a carregar" quando o vídeo pára à espera de dados
+    let waitTimer
+    const onWaiting = () => {
+      clearTimeout(waitTimer)
+      waitTimer = setTimeout(() => setBuffering(true), 1200)
+    }
+    const onResume = () => {
+      clearTimeout(waitTimer)
+      setBuffering(false)
+    }
+    video.addEventListener('waiting', onWaiting)
+    video.addEventListener('playing', onResume)
+    video.addEventListener('canplay', onResume)
+
     return () => {
       clearTimeout(timeout)
-      stopRecording() // ao mudar de canal ou fechar, guarda o que já foi gravado
+      clearTimeout(waitTimer)
+      setBuffering(false)
+      video.removeEventListener('waiting', onWaiting)
+      video.removeEventListener('playing', onResume)
+      video.removeEventListener('canplay', onResume)
       video.removeEventListener('playing', onPlaying)
       video.removeEventListener('playing', onFirstPlay)
       video.onerror = null
+      disposed = true
       hls?.destroy()
       hlsRef.current = null
+      if (ts) {
+        ts.pause()
+        ts.unload()
+        ts.detachMediaElement()
+        ts.destroy()
+      }
       video.removeAttribute('src')
       video.load()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [channel.id, index])
+  }, [channel.id, index, format, reconnect])
+
+  // Mudou a ligação ou a preferência "Poupar dados": ajusta o limite da qualidade automática
+  useEffect(() => {
+    if (level === -1) applyCap(hlsRef.current, net.maxHeight)
+  }, [net.maxHeight, level])
+
+  const chooseQuality = (value) => {
+    const hls = hlsRef.current
+    if (value === 'poupar' || value === 'auto') {
+      setQualityPref(value)
+      setLevel(-1)
+      if (hls) hls.currentLevel = -1
+      return
+    }
+    // Qualidade fixa escolhida à mão (só para este canal)
+    const i = Number(value)
+    setLevel(i)
+    if (hls) {
+      hls.autoLevelCapping = -1
+      hls.currentLevel = i
+    }
+  }
 
   const stream = streams[index]
-  const meta = [channel.categories[0] && categoryName(channel.categories[0]), countryLabel, stream?.quality]
+  const shownQuality = playingHeight ? `${playingHeight}p` : stream?.quality
+  const meta = [channel.categories[0] && categoryName(channel.categories[0]), countryLabel, shownQuality]
     .filter(Boolean)
     .join(' · ')
 
   return (
     <section className="stage-card" aria-label={`A ver ${channel.name}`}>
       <div className="screen">
-        <video ref={videoRef} controls playsInline autoPlay />
-        {rec && (
-          <div className="rec-badge num" aria-live="polite">
-            <span className="rec-dot" /> REC {formatTime(rec.seconds)} · {formatSize(rec.bytes)}
+        <video ref={videoRef} controls playsInline autoPlay x-webkit-airplay="allow" />
+        {onTv && (
+          <div className="screen-overlay">
+            <Cast size={22} strokeWidth={1.75} />
+            <strong>A ver na {cast.connectedTo}</strong>
+            <button className="btn btn-secondary" onClick={stopTv} disabled={cast.busy}>
+              {cast.busy ? 'A desligar…' : 'Parar de projetar'}
+            </button>
+          </div>
+        )}
+        {buffering && status === 'playing' && !onTv && (
+          <div className="buffer-badge" aria-live="polite">
+            <Loader2 size={14} className="spin" /> {net.slow ? 'Internet lenta, a carregar…' : 'A carregar…'}
           </div>
         )}
         {status === 'loading' && stream && (
@@ -283,11 +475,11 @@ function HlsStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPlayin
             <strong>Este canal não está a responder</strong>
             <span>
               {streams.length === 0
-                ? 'Só tem streams HTTP, que o browser bloqueia num site seguro.'
-                : `Tentámos ${streams.length === 1 ? 'o único stream' : `os ${streams.length} streams`}. Pode estar offline ou bloqueado na tua região.`}
+                ? 'Não tem nenhum stream oficial disponível neste momento.'
+                : `Tentámos ${streams.length === 1 ? 'o único stream' : `os ${streams.length} streams`}. Pode estar offline.`}
             </span>
             {streams.length > 0 && (
-              <button className="btn btn-secondary" onClick={() => setIndex(0)}>
+              <button className="btn btn-secondary" onClick={() => { setFormat('hls'); setIndex(0) }}>
                 <RotateCcw size={16} strokeWidth={1.75} /> Tentar outra vez
               </button>
             )}
@@ -302,28 +494,38 @@ function HlsStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPlayin
           <p className="stage-meta">{meta}</p>
         </div>
         <div className="stage-actions">
-          <button
-            className={`btn ${rec ? 'btn-rec' : 'btn-primary'}`}
-            onClick={rec ? stopRecording : startRecording}
-            disabled={!canRecord || status !== 'playing'}
-            title={
-              !canRecord
-                ? 'O Safari do iPhone e do iPad não deixa gravar'
-                : status !== 'playing'
-                  ? 'Espera que o canal comece a tocar'
-                  : undefined
-            }
-          >
-            {rec ? (
-              <>
-                <Square size={14} strokeWidth={0} fill="currentColor" /> Parar
-              </>
-            ) : (
-              <>
-                <Circle size={12} strokeWidth={0} fill="var(--rec)" /> Gravar
-              </>
-            )}
-          </button>
+          {cast.available && (
+            <button
+              className={`icon-btn ${onTv || cast.airplayActive ? 'is-on' : ''}`}
+              onClick={toggleTv}
+              disabled={cast.busy || (!onTv && !cast.airplayActive && !canCast)}
+              aria-label={
+                cast.kind === 'airplay'
+                  ? cast.airplayActive
+                    ? 'A ver na Apple TV (escolher outro aparelho)'
+                    : 'Projetar com AirPlay'
+                  : onTv
+                    ? 'Parar de projetar'
+                    : 'Projetar na TV'
+              }
+              aria-pressed={onTv || cast.airplayActive}
+              title={
+                cast.busy
+                  ? 'A ligar à TV…'
+                  : format !== 'hls'
+                  ? 'Este stream não pode ser projetado na TV'
+                  : status !== 'playing' && !onTv
+                    ? 'Espera que o canal comece a tocar'
+                    : undefined
+              }
+            >
+              {cast.kind === 'airplay' ? (
+                <Airplay size={18} strokeWidth={1.75} />
+              ) : (
+                <Cast size={18} strokeWidth={1.75} />
+              )}
+            </button>
+          )}
           <button
             className={`icon-btn ${isFav ? 'is-on' : ''}`}
             onClick={onToggleFav}
@@ -353,6 +555,29 @@ function HlsStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPlayin
 
       {(stream?.labels?.length > 0 || streams.length > 1 || recError) && (
         <div className="stage-foot">
+          {(levels.length > 1 || net.slow || net.pref === 'poupar') && (
+            <label className="quality">
+              <Gauge size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span className="sr-only">Qualidade</span>
+              <select
+                value={level >= 0 ? String(level) : net.pref}
+                onChange={(e) => chooseQuality(e.target.value)}
+                aria-label="Qualidade do vídeo"
+              >
+                <option value="auto">Automática{net.slow ? ' (internet lenta)' : ''}</option>
+                <option value="poupar">Poupar dados (até 360p)</option>
+                {levels
+                  .map((h, i) => ({ h, i }))
+                  .filter(({ h }) => h)
+                  .sort((a, b) => b.h - a.h)
+                  .map(({ h, i }) => (
+                    <option key={i} value={String(i)}>
+                      {h}p
+                    </option>
+                  ))}
+              </select>
+            </label>
+          )}
           {streams.length > 1 && (
             <span className="num">
               Stream {Math.min(index + 1, streams.length)} de {streams.length}
@@ -363,13 +588,14 @@ function HlsStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPlayin
               {labelName(l)}
             </span>
           ))}
-          {recError && (
-            <button className="stage-error" onClick={() => setRecError(null)}>
-              {recError}
+          {castError && (
+            <button className="stage-error" onClick={() => setCastError(null)}>
+              {castError}
             </button>
           )}
         </div>
       )}
+      <Guide channelId={channel.id} channelName={channel.name} />
     </section>
   )
 }

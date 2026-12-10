@@ -1,13 +1,20 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, Download, Search, Star, Tv } from 'lucide-react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
+import { ChevronDown, Download, Search, Sparkles, Star, Tv } from 'lucide-react'
 import { loadCatalog } from './api.js'
 import { LUSOPHONE, countryName } from './labels.js'
 import { useFavorites, useRecent } from './useStoredList.js'
-import Player from './components/Player.jsx'
 import ChannelRow, { Logo } from './components/ChannelRow.jsx'
 import Mark from './components/Mark.jsx'
+import Recommended from './components/Recommended.jsx'
+import { recommendedSections } from './recommended.js'
 import InstallInvite from './components/InstallInvite.jsx'
 import { useInstall } from './useInstall.js'
+import { TAKEDOWN_URL } from './legal.js'
+import { isSlowConnection } from './network.js'
+
+// O player (com o hls.js) só é descarregado quando se abre um canal:
+// a lista aparece mais depressa com internet lenta
+const Player = lazy(() => import('./components/Player.jsx'))
 
 const PAGE = 40
 const MAX_TABS = 7
@@ -33,13 +40,13 @@ export default function App() {
   const [error, setError] = useState(null)
   const [attempt, setAttempt] = useState(0)
 
-  const [view, setView] = useState(() =>
-    new URLSearchParams(window.location.search).get('vista') === 'favoritos' ? 'favoritos' : 'canais'
-  ) // canais | favoritos
+  const [view, setView] = useState(() => {
+    const v = new URLSearchParams(window.location.search).get('vista')
+    return v === 'favoritos' || v === 'canais' ? v : 'recomendados'
+  }) // recomendados | canais | favoritos
   const [country, setCountry] = useState('CV') // '' = todos os países
   const [category, setCategory] = useState('')
   const [query, setQuery] = useState('')
-  const [hideOff, setHideOff] = useState(true)
   const [limit, setLimit] = useState(PAGE)
   const [current, setCurrent] = useState(null)
 
@@ -60,6 +67,13 @@ export default function App() {
     } else setInviteOpen(true)
   }
 
+  // Com boa internet, prepara o player em segundo plano para o primeiro canal abrir logo
+  useEffect(() => {
+    if (!data || isSlowConnection()) return
+    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1500))
+    idle(() => import('./components/Player.jsx'))
+  }, [data])
+
   useEffect(() => {
     setError(null)
     loadCatalog()
@@ -71,6 +85,7 @@ export default function App() {
   }, [attempt])
 
   const byId = useMemo(() => new Map((data?.channels || []).map((c) => [c.id, c])), [data])
+  const recSections = useMemo(() => recommendedSections(byId), [byId])
   const countryById = useMemo(
     () => new Map((data?.countries || []).map((c) => [c.code, c.name])),
     [data]
@@ -91,32 +106,28 @@ export default function App() {
     return data.channels.filter((c) => !country || c.country === country)
   }, [data, view, country, favs])
 
-  const playableCount = scoped.filter((c) => c.browserOk).length
-
   // Separadores: as categorias com mais canais neste âmbito
   const tabs = useMemo(() => {
     if (!data) return []
-    const pool = hideOff ? scoped.filter((c) => c.browserOk) : scoped
     const counts = new Map()
-    for (const c of pool) for (const cat of c.categories) counts.set(cat, (counts.get(cat) || 0) + 1)
+    for (const c of scoped) for (const cat of c.categories) counts.set(cat, (counts.get(cat) || 0) + 1)
     return data.categories
       .filter((c) => counts.has(c.id))
       .map((c) => ({ ...c, count: counts.get(c.id) }))
       .sort((a, b) => b.count - a.count)
       .slice(0, MAX_TABS)
-  }, [data, scoped, hideOff])
+  }, [data, scoped])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return scoped.filter((c) => {
-      if (view === 'canais' && hideOff && !c.browserOk) return false
       if (category && !c.categories.includes(category)) return false
       if (q && !c.name.toLowerCase().includes(q)) return false
       return true
     })
-  }, [scoped, view, hideOff, category, query])
+  }, [scoped, category, query])
 
-  useEffect(() => setLimit(PAGE), [view, country, category, query, hideOff])
+  useEffect(() => setLimit(PAGE), [view, country, category, query])
   // Se a categoria escolhida não existir no novo âmbito, volta a "Todas"
   useEffect(() => {
     if (category && !tabs.some((t) => t.id === category)) setCategory('')
@@ -134,21 +145,28 @@ export default function App() {
   }
 
   const title =
-    view === 'favoritos' ? 'Favoritos' : country ? countryById.get(country) || countryName(country) : 'Todos os países'
+    view === 'recomendados' ? 'Recomendados' : view === 'favoritos' ? 'Favoritos' : country ? countryById.get(country) || countryName(country) : 'Todos os países'
 
   const subline = !data
-    ? 'A carregar a lista de canais públicos…'
-    : view === 'favoritos'
+    ? 'A carregar a lista de canais abertos…'
+    : view === 'recomendados'
+      ? 'Canais grátis e oficiais de desporto, animação, infantil e entretenimento'
+      : view === 'favoritos'
       ? scoped.length
         ? `${plural(scoped.length, 'canal guardado', 'canais guardados')} neste dispositivo`
         : 'Os canais que marcares com a estrela ficam aqui'
-      : playableCount === scoped.length
-        ? scoped.length === 1
-          ? 'O único canal da lista toca neste browser'
-          : `Os ${plural(scoped.length, 'canal', 'canais')} da lista tocam neste browser`
-        : `${plural(playableCount, 'canal toca', 'canais tocam')} neste browser, de ${plural(scoped.length, 'canal', 'canais')} na lista`
+      : `${plural(scoped.length, 'canal', 'canais')} na lista`
 
   const player = current && (
+    <Suspense
+      fallback={
+        <section className="stage-card">
+          <div className="screen screen-idle">
+            <p>A abrir o player…</p>
+          </div>
+        </section>
+      }
+    >
     <Player
       key={current.id}
       channel={current}
@@ -158,6 +176,7 @@ export default function App() {
       onToggleFav={() => toggle(current.id)}
       onPlaying={pushRecent}
     />
+    </Suspense>
   )
 
   const recentChannels = recent.map((id) => byId.get(id)).filter(Boolean)
@@ -172,6 +191,12 @@ export default function App() {
         </div>
 
         <nav className="nav" aria-label="Secções">
+          <button
+            className={`nav-item ${view === 'recomendados' ? 'is-active' : ''}`}
+            onClick={() => setView('recomendados')}
+          >
+            <Sparkles size={16} strokeWidth={1.5} /> Recomendados
+          </button>
           <button
             className={`nav-item ${view === 'canais' ? 'is-active' : ''}`}
             onClick={() => setView('canais')}
@@ -242,9 +267,22 @@ export default function App() {
           <Search size={16} strokeWidth={1.75} aria-hidden="true" />
           <input
             type="search"
-            placeholder={view === 'favoritos' ? 'Procurar nos favoritos' : `Procurar em ${title}`}
+            placeholder={
+              view === 'favoritos'
+                ? 'Procurar nos favoritos'
+                : view === 'recomendados'
+                  ? 'Procurar canal'
+                  : `Procurar em ${title}`
+            }
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              // Procurar a partir dos recomendados procura em todos os canais
+              if (view === 'recomendados') {
+                setView('canais')
+                setCountry('')
+              }
+              setQuery(e.target.value)
+            }}
             aria-label="Procurar canal"
           />
         </label>
@@ -259,6 +297,14 @@ export default function App() {
           </button>
         )}
         <div className="topbar-switch" role="tablist" aria-label="Secções">
+          <button
+            role="tab"
+            aria-selected={view === 'recomendados'}
+            className={view === 'recomendados' ? 'is-active' : ''}
+            onClick={() => setView('recomendados')}
+          >
+            Recomendados
+          </button>
           <button
             role="tab"
             aria-selected={view === 'canais'}
@@ -317,6 +363,38 @@ export default function App() {
         </div>
 
         <div className="workspace">
+          {view === 'recomendados' ? (
+          <section className="list-block" aria-label="Canais recomendados">
+            {error ? (
+              <div className="block-message">
+                <p>Não foi possível carregar a lista de canais. Verifica a ligação à internet.</p>
+                <button className="text-btn" onClick={() => setAttempt((a) => a + 1)}>
+                  Tentar outra vez
+                </button>
+              </div>
+            ) : !data ? (
+              <div className="rec-sections" aria-busy="true">
+                {[1, 2].map((i) => (
+                  <div key={i} className="rec-section">
+                    <span className="skeleton sk-name" />
+                    <div className="rec-rail">
+                      {[1, 2, 3, 4].map((j) => (
+                        <span key={j} className="skeleton rec-tile-skeleton" />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Recommended
+                sections={recSections}
+                countryById={countryById}
+                currentId={current?.id}
+                onPlay={play}
+              />
+            )}
+          </section>
+          ) : (
           <section className="list-block" aria-label="Lista de canais">
             {view === 'canais' && tabs.length > 1 && (
               <div className="tabs" role="tablist" aria-label="Categorias">
@@ -344,17 +422,6 @@ export default function App() {
 
             <div className="toolbar">
               <span className="num">{data ? plural(filtered.length, 'canal', 'canais') : '—'}</span>
-              {view === 'canais' && (
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    checked={hideOff}
-                    onChange={(e) => setHideOff(e.target.checked)}
-                  />
-                  <span className="switch-track" aria-hidden="true" />
-                  Só os que tocam aqui
-                </label>
-              )}
             </div>
 
             {error ? (
@@ -383,13 +450,8 @@ export default function App() {
                     ? 'Ainda não guardaste nenhum canal. Toca na estrela ao lado de um canal para o guardares aqui.'
                     : query
                       ? `Nenhum canal com "${query}" aqui.`
-                      : 'Nenhum canal toca neste browser com estes filtros.'}
+                      : 'Nenhum canal com estes filtros.'}
                 </p>
-                {view === 'canais' && hideOff && scoped.length > playableCount && (
-                  <button className="text-btn" onClick={() => setHideOff(false)}>
-                    Mostrar também os que não tocam aqui
-                  </button>
-                )}
               </div>
             ) : (
               <>
@@ -415,6 +477,7 @@ export default function App() {
               </>
             )}
           </section>
+          )}
 
           {isDesktop && (
           <aside className="stage stage-desk" aria-label="Player">
@@ -451,6 +514,16 @@ export default function App() {
           </aside>
           )}
         </div>
+
+        <footer className="legal-foot">
+          <span>
+            Só canais com transmissão aberta na internet. O Mundu TV não aloja nem retransmite vídeo.
+          </span>
+          <a href="/legal.html">Aviso legal</a>
+          <a href={TAKEDOWN_URL} target="_blank" rel="noreferrer">
+            Pedir remoção de um canal
+          </a>
+        </footer>
       </main>
 
       {inviteVisible && (
