@@ -1,17 +1,15 @@
-# Guia de programação (EPG)
-#
-# Duas vezes por dia, descarrega a programação dos canais do Mundu TV com o
-# grabber do iptv-org/epg e publica-a no branch `epg-data` (um JSON por canal).
-# A app lê esses ficheiros em raw.githubusercontent.com.
+# Guia de programação (EPG) do Mundu TV
+# Descarrega a programação com o grabber do iptv-org/epg e publica-a, partida por canal,
+# no ramo "epg" deste repositório. A app lê-a de raw.githubusercontent.com.
 name: EPG
 
 on:
   schedule:
-    - cron: '17 4,16 * * *' # 04:17 e 16:17 UTC
+    - cron: '23 */6 * * *' # de 6 em 6 horas
   workflow_dispatch:
     inputs:
       countries:
-        description: 'Países (códigos separados por vírgula). Vazio = lusófonos'
+        description: 'Países (códigos separados por vírgulas; vazio = valor por omissão)'
         required: false
 
 permissions:
@@ -24,46 +22,54 @@ concurrency:
 jobs:
   grab:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
+    env:
+      # Países cujos canais recebem guia. Muda em Settings > Variables > EPG_COUNTRIES.
+      EPG_COUNTRIES: ${{ inputs.countries || vars.EPG_COUNTRIES || 'CV,PT,BR,AO,MZ,GW,ST,TL,ES,FR,GB,US' }}
+      EPG_DAYS: ${{ vars.EPG_DAYS || '2' }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Código do Mundu TV
+        uses: actions/checkout@v4
+        with:
+          path: mundu
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Descarregar o grabber do iptv-org/epg
+      - name: Grabber do iptv-org/epg
         run: |
-          git clone --depth 1 -b master https://github.com/iptv-org/epg.git ../epg
-          cd ../epg && npm ci --no-audit --no-fund
+          git clone --depth 1 https://github.com/iptv-org/epg.git epg
+          cd epg
+          npm ci --no-audit --no-fund   # o postinstall descarrega os dados da API para temp/data
 
-      - name: Escolher os canais
-        env:
-          EPG_COUNTRIES: ${{ inputs.countries }}
-        run: node scripts/epg/channels.mjs ../epg "$RUNNER_TEMP/mundu.channels.xml"
+      - name: Lista de canais
+        run: node mundu/scripts/epg/channels.mjs --data epg/temp/data --out epg/mundu.channels.xml
 
-      - name: Descarregar a programação
-        # Algumas fontes falham ou bloqueiam; o que vier, serve
-        continue-on-error: true
+      - name: Descarregar programação
+        working-directory: epg
         run: |
-          cd ../epg
           npm run grab --- \
-            --channels="$RUNNER_TEMP/mundu.channels.xml" \
-            --output="$RUNNER_TEMP/guide.xml" \
-            --days=2 --maxConnections=8 --timeout=20000
+            --channels=mundu.channels.xml \
+            --output=guide.xml \
+            --days=${EPG_DAYS} \
+            --maxConnections=5 \
+            --timeout=20000
 
-      - name: Converter para JSON
+      - name: Partir por canal
         run: |
-          test -s "$RUNNER_TEMP/guide.xml" || { echo "O grabber não gerou nenhum guia"; exit 1; }
-          node scripts/epg/publish.mjs "$RUNNER_TEMP/guide.xml" "$RUNNER_TEMP/mundu.channels.map.json" "$RUNNER_TEMP/epg-data"
+          node mundu/scripts/epg/split.mjs epg/guide.xml out
+          # o ramo epg não é um site: diz à Vercel para não o publicar
+          echo '{ "git": { "deploymentEnabled": { "epg": false } } }' > out/vercel.json
 
-      - name: Publicar no branch epg-data
+      - name: Publicar no ramo epg
+        working-directory: out
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cd "$RUNNER_TEMP/epg-data"
-          git init -q -b epg-data
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git init -q -b epg
           git add -A
-          git commit -q -m "Programação de $(date -u +'%Y-%m-%d %H:%M') UTC"
-          # Um só commit, sempre substituído: o histórico não cresce
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" epg-data
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "EPG $(date -u +'%Y-%m-%d %H:%M') UTC"
+          git push -f -q "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" epg

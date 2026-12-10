@@ -5,9 +5,7 @@ import { playableStreams, streamUrl } from '../api.js'
 import { categoryName, labelName } from '../labels.js'
 import { Logo } from './ChannelRow.jsx'
 import { youtubeLiveUrl } from '../extra.js'
-import Guide from './Guide.jsx'
-import { initialBandwidthEstimate, isSlowConnection, setQualityPref, useNetwork } from '../network.js'
-import { castChannel, stopCasting, useCast } from '../cast.js'
+import NowNext from './NowNext.jsx'
 
 // Opções do hls.js. Com internet lenta: começa numa qualidade baixa, guarda mais
 // vídeo em memória (aguenta quebras de rede) e espera mais por cada segmento.
@@ -159,6 +157,8 @@ function YouTubeStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPl
           </button>
         </div>
       </div>
+
+      <NowNext channelId={channel.id} />
 
       <div className="stage-foot">
         <span>{channel.source}.</span>
@@ -551,7 +551,9 @@ function HlsStage({ channel, countryLabel, onClose, isFav, onToggleFav, onPlayin
         </div>
       </div>
 
-      {(stream?.labels?.length > 0 || streams.length > 1 || castError || levels.length > 1 || net.slow) && (
+      <NowNext channelId={channel.id} />
+
+      {(stream?.labels?.length > 0 || streams.length > 1 || recError) && (
         <div className="stage-foot">
           {(levels.length > 1 || net.slow || net.pref === 'poupar') && (
             <label className="quality">

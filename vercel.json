@@ -1,6 +1,7 @@
 {
-  "regions": ["cdg1"],
   "git": {
-    "deploymentEnabled": { "epg-data": false }
+    "deploymentEnabled": {
+      "epg": false
+    }
   }
 }
